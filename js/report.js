@@ -60,7 +60,7 @@
   }
   function lossChart(fed) {
     if (!fed.length) return '<p class="muted">' + T('لا توجد علب FDB موصولة بالـ OLT ضمن هذا النطاق.', 'No FDB connected to an OLT in this scope.') + '</p>';
-    const L = FT.LIMITS.maxLoss, vals = fed.map(r => r.loss), lo = Math.floor(Math.min(...vals) - 0.5), hi = Math.max(Math.ceil(Math.max(...vals) + 0.5), L + 1), step = (hi - lo) > 16 ? 2 : 1, n = Math.ceil((hi - lo) / step), bins = new Array(n).fill(0);
+    const L = FT.limits().maxLoss, vals = fed.map(r => r.loss), lo = Math.floor(Math.min(...vals) - 0.5), hi = Math.max(Math.ceil(Math.max(...vals) + 0.5), L + 1), step = (hi - lo) > 16 ? 2 : 1, n = Math.ceil((hi - lo) / step), bins = new Array(n).fill(0);
     vals.forEach(v => bins[Math.min(n - 1, Math.max(0, Math.floor((v - lo) / step)))]++);
     const W = 700, H = 210, pad = 28, bw = (W - pad * 2) / n, max = Math.max(...bins), X = v => pad + (v - lo) / (n * step) * (W - pad * 2);
     let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" class="hist" direction="ltr">';
@@ -194,6 +194,7 @@
     say.push(T('المخارج المتاحة للمشتركين ' + outputs + '، المربوط منها ' + onus + (outputs ? ' (' + Math.round(onus / outputs * 100) + '%)' : '') + '.', outputs + ' subscriber outputs, ' + onus + ' connected.'));
     sec(T('الملخص التنفيذي', 'Executive summary'), [{ title: T('الملخص التنفيذي', 'Executive summary'), html:
       '<div class="verdict ' + verdict[0] + '"><b>' + verdict[1] + '</b></div>' +
+      '<p class="note" style="font-weight:700">' + FT.modeLine(ar()) + '</p>' +
       '<div class="kpis">' + card(ltr(num(count('olt'))), 'OLT', '#17a86b', IC.olt) + card(ltr(num(count('sk') + count('dk'))), T('خزائن FDC / iFDC', 'Cabinets'), '#ff8a3d', IC.sk) + card(ltr(num(count('bk'))), T('علب FDB', 'FDB boxes'), '#ff4f7a', IC.bk) + card(ltr(num(houses)), T('بيوت في النطاق', 'Houses in scope'), '#ff6a3d', IC.house) +
       card(ltr(num(onus)), T('مشتركون مربوطون', 'Subscribers'), '#2aa8ff', IC.sub) + card(ltr(num(count('mh') + count('hh'))), T('مناهل وغرف تفتيش', 'Chambers'), '#6b7280', IC.mh) + card(ltr(len(d.pipeM)), T('مسارات الأنابيب', 'Duct routes'), '#2aa8ff') + card(ltr(len(d.cableM)), T('أطوال الكابلات', 'Cable length'), '#9d5cf0') +
       card(g.rxD ? ltr(g.rxD.min.toFixed(1) + ' dBm') : '—', T('أضعف إشارة (نزول)', 'Weakest signal (down)'), '#0f766e') + card(g.loss ? ltr(g.loss.max.toFixed(1) + ' dB') : '—', T('أكبر فقد (الحد ' + L + ')', 'Largest loss (limit ' + L + ')'), g.loss && g.loss.max > L ? '#d64550' : '#17a86b') + card(ltr(d.soc.ok + ' / ' + socN), T('بنود مطابقة للمواصفة', 'Specification checks passed'), d.soc.bad ? '#d64550' : '#17a86b') + card(priced ? ltr(money(d.cost.total)) : '—', T('الكلفة التقديرية', 'Estimated cost'), '#ff6a3d') + '</div>' +
@@ -275,12 +276,19 @@
     }
 
     // 14 bill of materials
-    const kinds = { cable: T('كابلات', 'Cables'), pipe: T('أنابيب', 'Ducts'), node: T('علب وغرف', 'Boxes and chambers'), splitter: T('مقسّمات', 'Splitters'), splice: T('علب لحام', 'Closures'), wdev: T('لاسلكي', 'Radio'), labour: T('أجور تركيب', 'Installation') };
+    const kinds = { cable: T('كابلات', 'Cables'), pipe: T('أنابيب', 'Ducts'), node: T('علب وغرف', 'Boxes and chambers'), splitter: T('مقسّمات', 'Splitters'), splice: T('علب لحام', 'Closures'), wdev: T('لاسلكي', 'Radio'), labour: T('أجور تركيب', 'Installation'), material: T('مواد مضافة', 'Added materials'), work: T('أعمال مدنية', 'Civil works') };
     const byKind = Object.keys(kinds).map((k, i) => ({ k: kinds[k], v: d.cost.lines.filter(x => x.kind === k).reduce((a, x) => a + x.total, 0), c: PAL[i] })).filter(x => x.v > 0);
     const cur = FT.CURRENCIES[FT.cur()], rate = FT.cur() === 'USD' ? '' : ' · ' + T('سعر الصرف المستعمل: 1 دولار = ' + FT.rate(FT.cur()) + ' ' + cur.ar, 'rate used: 1 USD = ' + FT.rate(FT.cur()) + ' ' + cur.code);
-    sec(T('الكميات والكلفة', 'Quantities and cost'), paged(T('جدول الكميات والكلفة', 'Bill of materials and cost'), [[T('النوع', 'Type'), 14], [T('البند', 'Item'), 42], [T('الكمية', 'Quantity'), 14]].concat(priced ? [[T('سعر الوحدة', 'Unit price'), 15], [T('الإجمالي', 'Total'), 15]] : []),
-      d.cost.lines.map(r => [kinds[r.kind] || r.kind, ltr(esc(r.name)), ltr(r.unit === 'm' ? num(r.qty, 1) + ' m' : num(r.qty))].concat(priced ? [ltr(money(r.price) + (r.unit === 'm' ? ' /m' : '')), '<b>' + ltr(money(r.total)) + '</b>'] : [])).concat(priced ? [['', '<b>' + T('الإجمالي الكلي', 'Grand total') + '</b>', ''].concat(['', '<b class="big">' + ltr(money(d.cost.total)) + '</b>'])] : []),
-      { per: 34, firstPer: priced && byKind.length ? 22 : 34, intro: '<p class="muted">' + T('العملة: ', 'Currency: ') + T(cur.ar, cur.en) + rate + '</p>' + (priced && byKind.length ? donut(byKind, money, money(d.cost.total)) : '<p class="note">' + T('لم تُدخل الأسعار، فالجدول يعرض الكميات فقط.', 'No prices entered: quantities only.') + '</p>') }));
+    // materials and works on separate pages, each with its own total; the grand total closes the last one
+    const groups = FT.works.sections(d.cost.lines), qtyTxt = r => r.unit === 'm' ? num(r.qty, 1) + ' m' : r.unit === 'pc' ? num(r.qty) : num(r.qty, 2) + ' ' + r.unit;
+    const bom = groups.reduce((all, g, gi) => {
+      const last = gi === groups.length - 1, total = (label, v, big) => ['', '<b>' + label + '</b>', '', '', '<b' + (big ? ' class="big"' : '') + '>' + ltr(money(v)) + '</b>'];
+      const body = g.lines.map(r => [kinds[r.kind] || r.kind, ltr(esc(r.name)), ltr(esc(qtyTxt(r)))].concat(priced ? [ltr(money(r.price) + (r.unit === 'pc' ? '' : ' /' + esc(r.unit))), '<b>' + ltr(money(r.total)) + '</b>'] : []))
+        .concat(priced ? [total(T('مجموع ', 'Total of ') + (g.id === 'mat' ? T('المواد', 'materials') : T('الأعمال', 'works')), g.total)].concat(last ? [total(T('الإجمالي الكلي', 'Grand total'), d.cost.total, true)] : []) : []);
+      const intro = gi === 0 ? '<p class="muted">' + T('العملة: ', 'Currency: ') + T(cur.ar, cur.en) + rate + '</p>' + (priced && byKind.length ? donut(byKind, money, money(d.cost.total)) : '<p class="note">' + T('لم تُدخل الأسعار، فالجدول يعرض الكميات فقط.', 'No prices entered: quantities only.') + '</p>') : '';
+      return all.concat(paged(g.id === 'mat' ? T('جدول الكميات والكلفة: المواد', 'Bill of materials and cost: materials') : T('جدول الكميات والكلفة: الأعمال', 'Bill of materials and cost: works'), [[T('النوع', 'Type'), 14], [T('البند', 'Item'), 42], [T('الكمية', 'Quantity'), 14]].concat(priced ? [[T('سعر الوحدة', 'Unit price'), 15], [T('الإجمالي', 'Total'), 15]] : []), body, { per: 34, firstPer: gi === 0 && priced && byKind.length ? 22 : 34, intro }));
+    }, []);
+    if (bom.length) sec(T('الكميات والكلفة', 'Quantities and cost'), bom);
 
     // 15 specification check
     const soc = { ok: ['ok', T('مطابق', 'Compliant')], bad: ['bad', T('غير مطابق', 'Not compliant')], warn: ['warn', T('تنبيه', 'Warning')], na: ['na', T('لا ينطبق', 'N/A')] };

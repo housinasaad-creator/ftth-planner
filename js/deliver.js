@@ -148,7 +148,7 @@
 
   // ---------------- 100 m trench cross-sections ----------------
   DV.sectionSvg = function (depth, width, cover, nWays, px) {
-    const k = px || 4, D = Math.max(12, depth), Wd = Math.max(3, width), W = 60 * k * 0.5 + Wd * k, Hh = D * k + 26, tx = (W - Wd * k) / 2, ok = cover >= FT.LIMITS.minCover && depth <= FT.LIMITS.trenchDepth && width <= FT.LIMITS.trenchWidth;
+    const k = px || 4, D = Math.max(12, depth), Wd = Math.max(3, width), W = 60 * k * 0.5 + Wd * k, Hh = D * k + 26, tx = (W - Wd * k) / 2, ok = cover >= FT.limits().minCover && depth <= FT.limits().trenchDepth && width <= FT.limits().trenchWidth;
     const y = c => 6 + c * k; let s = '<svg viewBox="0 0 ' + W + ' ' + Hh + '" xmlns="http://www.w3.org/2000/svg" style="width:100%;background:#fff">';
     s += '<rect x="0" y="6" width="' + W + '" height="' + (D * k + 6) + '" fill="#e9e3d6"/>'; // ground
     s += '<rect x="0" y="6" width="' + W + '" height="' + 10 * k + '" fill="#444"/>'; // road asphalt

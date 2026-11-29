@@ -96,7 +96,7 @@
     plan.cabs.forEach(cab => cab.fdbs.forEach(f => {
       const built = cab.existing && cab.feedM != null;
       const b = FT.fiber.compose({ metres: (built ? cab.feedM : metres(cab.route, cab.len)) + metres(f.route, f.len), dropM: C.dropM, boxes: 2, holes: (built ? cab.feedHoles : chambers(cab.route)) + chambers(f.route), ratios: ['1:' + plan.s1, '1:' + plan.s2] });
-      f.loss = b.worstLoss; worst = Math.max(worst, f.loss); if (f.loss > FT.LIMITS.maxLoss) over++;
+      f.loss = b.worstLoss; worst = Math.max(worst, f.loss); if (f.loss > FT.limits().maxLoss) over++;
     }));
     plan.worstLoss = worst; plan.over = over; plan.ok = over === 0; return plan;
   };

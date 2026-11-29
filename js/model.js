@@ -17,9 +17,21 @@
   FT.nodeTypeName = t => { const x = FT.NODE_TYPES[t]; return x ? (FT.lang === 'ar' ? x.ar : x.en) : t; };
   FT.BOX_TYPES = ['sk', 'dk', 'bk']; // nodes that hold a splitter / are cabinets
   FT.PLACEMENTS = ['buried', 'aerial', 'wall', 'building'];
-  FT.RATIOS = ['', '1:2', '1:4', '1:8', '1:16']; // 1:32 is not allowed by the ST specification (total split <= 1:16)
-  FT.SPLITTER_LOSS = { '1:2': 4.0, '1:4': 7.3, '1:8': 10.7, '1:16': 14.0, '1:32': 17.5 }; // dB, MAXIMUM insertion loss from the ST specification (1:32 only for old projects)
+  FT.RATIOS = ['', '1:2', '1:4', '1:8', '1:16', '1:32', '1:64', '1:128', '1:256']; // every ratio can be chosen; the ST specification stops at 1:16 (flagged while its switch is on)
+  // dB, maximum insertion loss: up to 1:16 from the ST specification (1:32 from the same table of the old tool). 1:64 and above are ESTIMATES the user replaces with the part's data sheet
+  FT.SPLITTER_LOSS = { '1:2': 4.0, '1:4': 7.3, '1:8': 10.7, '1:16': 14.0, '1:32': 17.5, '1:64': 21.0, '1:128': 24.5, '1:256': 28.0 };
+  FT.ST_RATIOS = ['1:2', '1:4', '1:8', '1:16'];
   FT.LIMITS = { maxSplit: 16, maxStages: 2, maxLoss: 28, maxSpan: 250, trenchDepth: 30, trenchWidth: 6, minCover: 10, fillMax: 70, microWays: 12, hhSize: 60 };
+  // ---------------- which rules the project is calculated by ----------------
+  // switch ON (default): the Syrian Telecom specification. OFF: the project's own values (state.cfg.limits / cfg.budget / cfg.splitterLoss)
+  FT.stOn = () => !(FT.state && FT.state.cfg && FT.state.cfg.st && FT.state.cfg.st.on === false);
+  FT.FREE_LIMITS = { maxSplit: 128, maxStages: 3 }; // starting values of the project's own rules, all editable
+  FT.limits = function () {
+    if (FT.stOn()) return FT.LIMITS;
+    const cfg = (FT.state && FT.state.cfg) || {}, own = cfg.limits || {}, b = cfg.budget || {};
+    return Object.assign({}, FT.LIMITS, FT.FREE_LIMITS, b.maxLoss != null ? { maxLoss: b.maxLoss } : {}, own);
+  };
+  FT.modeLine = ar => FT.stOn() ? (ar ? 'الحساب على المواصفات السورية' : 'Calculated to the Syrian Telecom specification') : (ar ? 'الحساب على قيم المشروع الخاصة، مو على المواصفات السورية' : "Calculated with the project's own values, NOT the Syrian Telecom specification");
   // TIA-598-C 12-colour code
   FT.FIBER_COLORS = [
     { n: 1, code: 'BL', hex: '#2f6bff', en: 'Blue', ar: 'أزرق' }, { n: 2, code: 'OR', hex: '#ff8a1f', en: 'Orange', ar: 'برتقالي' },
@@ -45,6 +57,7 @@
     { id: 'dr1',   group: 'Drop', name: 'Drop 1C G.657.A2', core: 1, tubes: 1, std: 'G.657.A2', struct: 'drop', od: 3 },
     { id: 'dr2',   group: 'Drop', name: 'Drop 2C G.657.A2', core: 2, tubes: 1, std: 'G.657.A2', struct: 'drop', od: 4 },
     { id: 'dr4',   group: 'Drop', name: 'Drop 4C G.657.A2', core: 4, tubes: 1, std: 'G.657.A2', struct: 'drop', od: 5 },
+    { id: 'dr8',   group: 'Drop', name: 'Drop 8C G.657.A2', core: 8, tubes: 1, std: 'G.657.A2', struct: 'drop', od: 6 },
   ];
   FT.CABLE_STD = ['G.652.D', 'G.657.A1', 'G.657.A2', 'G.657.B3'];
   FT.CABLE_STRUCT = ['loose_tube', 'ribbon', 'figure8', 'adss', 'drop'];
@@ -65,7 +78,10 @@
     { id: 'c_e144', name: 'Splice closure IP68 144F', type: 'mh' }, { id: 'c_e24', name: 'Splice closure IP68 24F', type: 'mh' },
     { id: 'c_e48', name: 'Splice closure IP68 48F', type: 'mh' }, { id: 'c_e96', name: 'Splice closure IP68 96F', type: 'mh' },
   ];
-  FT.CASSETTES = ['', 'IP68 24F', 'IP68 48F', 'IP68 96F', 'custom'];
+  FT.CASSETTES = ['', 'IP68 24F', 'IP68 48F', 'IP68 96F', 'IP68 144F', 'custom'];
+  FT.OLT_CASSETTES = ['', 'ODF', 'custom']; // the exchange end terminates on an optical distribution frame, not an outdoor closure
+  FT.CLOSURE_SIZES = ['IP68 24F', 'IP68 48F', 'IP68 96F', 'IP68 144F'];
+  FT.BOX_CAPS = [8, 16, 24, 32]; // subscribers a building box is chosen for (the designer decides)
 
   // ---------------- geometry ----------------
   const R = 6371008.8, rad = Math.PI / 180;
@@ -127,7 +143,23 @@
   }
   FT.noteRemote = keys => { undo.concat(redo).forEach(e => keys.forEach(k => e.skip.add(k))); };
   FT.changed = function (why) { FT.dropPipeIndex && FT.dropPipeIndex(); FT.listeners.forEach(fn => { try { fn(why); } catch (e) { console.error(e); } }); };
-  FT.undo = function () { if (!undo.length) return false; const e = undo.pop(); redo.push(entry()); restore(e); FT.changed('undo'); return true; };
+  // team: which boxes would this undo remove while a teammate's duct or cable (made or changed after that step) hangs on them?
+  FT.undoImpact = function () {
+    const e = undo[undo.length - 1]; if (!e || !FT.team) return [];
+    const old = JSON.parse(e.s), S = FT.state, out = [];
+    Object.keys(S.nodes).forEach(id => {
+      if ((old.nodes || {})[id] || e.skip.has('nodes/' + id)) return; // this node stays
+      const hangs = (c, k) => e.skip.has(c + '/' + k) && (S[c][k].a === id || S[c][k].b === id || (S[c][k].nodes || []).includes(id));
+      const lines = ['pipes', 'cables'].reduce((n, c) => n + Object.keys(S[c] || {}).filter(k => hangs(c, k)).length, 0);
+      if (lines) out.push({ id, name: S.nodes[id].code || S.nodes[id].name, lines });
+    });
+    return out;
+  };
+  FT.undo = function (sure) {
+    if (!undo.length) return false;
+    if (sure !== true && FT.confirmUndo) { const hit = FT.undoImpact(); if (hit.length) { Promise.resolve(FT.confirmUndo(hit)).then(ok => { if (ok) FT.undo(true); }); return false; } }
+    const e = undo.pop(); redo.push(entry()); restore(e); FT.changed('undo'); return true;
+  };
   FT.redo = function () { if (!redo.length) return false; const e = redo.pop(); undo.push(entry()); restore(e); FT.changed('redo'); return true; };
   FT.canUndo = () => undo.length > 0; FT.canRedo = () => redo.length > 0;
   FT.clearHistory = () => { undo = []; redo = []; };
@@ -158,7 +190,8 @@
   // ---------------- object factories ----------------
   FT.addNode = function (type, ll, extra) {
     const S = FT.state, t = FT.NODE_TYPES[type]; S.seq[type] = (S.seq[type] || 0) + 1;
-    const n = Object.assign({ id: FT.uid('n'), type, ll, name: t.prefix + '-' + S.seq[type], label: '', ratio: type === 'sk' || type === 'dk' || type === 'bk' ? (S.ui.ratio[type] || '') : '', place: type === 'pole' ? 'wall' : 'buried', code: '', cores: 24, note: '', color: '', cat: '', cassette: '', size: '', dir: 0 }, extra || {});
+    const n = Object.assign({ id: FT.uid('n'), type, ll, name: t.prefix + '-' + S.seq[type], label: '', ratio: type === 'sk' || type === 'dk' || type === 'bk' ? (S.ui.ratio[type] || '') : '', place: type === 'pole' ? 'wall' : 'buried', code: '', cores: 24, note: '', color: '', cat: '', cassette: type === 'olt' ? 'ODF' : '', size: '', dir: 0 }, type === 'olt' ? { sfp: (S.ui.oltSfp || ''), pon: (S.ui.oltPon || 16) } : {}, extra || {});
+    if (type === 'olt' && n.sfp === 'custom' && n.txp == null && S.ui.oltTxp != null) n.txp = S.ui.oltTxp;
     S.nodes[n.id] = n; return n;
   };
   FT.addPipe = function (pts, a, b, ptype, cat) {
@@ -173,6 +206,7 @@
     S.cables[c.id] = c; return c;
   };
   FT.nodeById = id => FT.state.nodes[id];
+  FT.idOf = n => (n && (n.code || n.name)) || '';
   // joins inside a cabinet, a building box or the OLT rack need no extra enclosure; only joins in a chamber or on a wall point do
   FT.isClosure = sp => { const n = FT.state.nodes[sp.node]; return !!n && (n.type === 'mh' || n.type === 'hh' || n.type === 'pole'); };
   let pipeIdx = null, pipeIdxFor = null;
@@ -216,11 +250,12 @@
   // ---------------- material prices (USD) and automatic costing ----------------
   // Defaults are rough market estimates so the first project is not empty; the user edits them to the real supplier prices.
   FT.DEFAULT_PRICES = {
-    cable: { bb96: 1.6, bb144: 2.2, bb288: 4.0, bb432: 5.8, bb576: 7.6, bb864: 11.0, mf4: 0.22, ds24: 0.55, ds48: 0.9, ds96: 1.6, dr12: 0.7, dr1: 0.12, dr2: 0.15, dr4: 0.25 },   // USD per metre
+    cable: { bb96: 1.6, bb144: 2.2, bb288: 4.0, bb432: 5.8, bb576: 7.6, bb864: 11.0, mf4: 0.22, ds24: 0.55, ds48: 0.9, ds96: 1.6, dr12: 0.7, dr1: 0.12, dr2: 0.15, dr4: 0.25, dr8: 0.35 },   // USD per metre
     pipe: { h32: 0.45, h40: 0.6, h50: 0.8, aer: 0.35, mc12: 2.4, mc7: 1.8, md2: 0.6 },                                                                                     // USD per metre
     node: { olt: 4500, sk: 450, dk: 140, bk: 38, mh: 120, hh: 45, pole: 85 },                                                                                            // USD each
-    splitter: { '1:2': 4, '1:4': 8, '1:8': 14, '1:16': 30, '1:32': 55 },                                                                                         // USD each (inside SK/DK/BK)
-    splice: 35,                                                                                                                                                  // USD per splice closure
+    splitter: { '1:2': 4, '1:4': 8, '1:8': 14, '1:16': 30, '1:32': 55, '1:64': 110, '1:128': 220, '1:256': 440 },                                                                                         // USD each (inside SK/DK/BK)
+    splice: 35,                                                                                                                                                  // USD per splice closure with no size chosen
+    closure: { 'IP68 24F': 35, 'IP68 48F': 50, 'IP68 96F': 75, 'IP68 144F': 110 },                                                                                // USD each, by size (estimates)
     wdev: { ap: 220, cpe: 65, ptp: 380 },                                                                                                                        // USD each
     labour: { pipe_m: 0, cable_m: 0 },                                                                                                                           // optional installation USD per metre
   };
@@ -239,10 +274,12 @@
     const NN = { olt: 'OLT', sk: 'FDC cabinet', dk: 'iFDC cabinet', bk: 'FDB box', mh: 'MH manhole', hh: 'HH handhole', pole: 'WA wall anchor' };
     Object.keys(nod).forEach(t => add('node', NN[t] || t, nod[t], 'pc', P.node[t] || 0));
     Object.keys(spl).forEach(r => add('splitter', 'Splitter ' + r, spl[r], 'pc', P.splitter[r] || 0));
-    add('splice', 'Splice closure', Object.values(S.splices).filter(s => inS('nodes', s.node) && FT.isClosure(s)).length, 'pc', P.splice);
+    const clos = {}; Object.values(S.splices).filter(s => inS('nodes', s.node) && FT.isClosure(s)).forEach(s => { const c = S.nodes[s.node].cassette, k = FT.CLOSURE_SIZES.includes(c) ? c : ''; clos[k] = (clos[k] || 0) + 1; });
+    Object.keys(clos).sort().forEach(k => add('splice', k ? 'Splice closure ' + k : 'Splice closure', clos[k], 'pc', k && P.closure && P.closure[k] ? P.closure[k] : P.splice));
     const wd = {}; Object.values(scope ? {} : (S.wdev || {})).forEach(d => { wd[d.type] = (wd[d.type] || 0) + 1; }); Object.keys(wd).forEach(t => add('wdev', t.toUpperCase() + ' radio', wd[t], 'pc', P.wdev[t] || 0));
     const pm = runM, cm = Object.values(cab).reduce((a, b) => a + b, 0);
     add('labour', 'Pipe installation', pm, 'm', P.labour.pipe_m); add('labour', 'Cable installation', cm, 'm', P.labour.cable_m);
+    if (FT.works) FT.works.lines(scope).forEach(l => lines.push(l)); // civil works and the user's own items
     return { lines, total: lines.reduce((a, l) => a + l.total, 0) };
   };
 

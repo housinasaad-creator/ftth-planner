@@ -1,5 +1,5 @@
 /* Syrian Telecom (ST) FTTH micro-trenching specification: optical budget along the real cable graph, compliance check (SOC),
-   official codes (F01-PS01-P01-D01-FDB01). Limits come from FT.LIMITS (model.js); every loss comes from the one rule in fiber.js. */
+   official codes (F01-PS01-P01-D01-FDB01). Limits come from FT.limits() (model.js); every loss comes from the one rule in fiber.js. */
 (function (G) {
   'use strict';
   const FT = G.FT = G.FT || {};
@@ -25,7 +25,7 @@
   SP.pathTo = (t, id) => { const p = []; let c = id; while (c != null) { p.unshift(c); const pv = t.prev[c]; c = pv ? pv[0] : null; } return p; };
 
   // ---------------- optical budget ----------------
-  const fromBudget = b => ({ loss: b.worstLoss, km: b.km, conn: b.connectors, spl: b.fusions, rx: b.down.rx, strong: b.tooStrong });
+  const fromBudget = b => ({ loss: b.worstLoss, km: b.km, conn: b.connectors, spl: b.fusions, rx: b.down.rx, strong: b.tooStrong, limit: b.limit, sensMargin: b.sensMargin, sfp: b.sfp });
   SP.metrics = function (path, lenM) {
     const S = FT.state; let split = 1, stages = 0; const ratios = [];
     path.forEach(id => { const n = S.nodes[id]; if (n && n.ratio) { split *= ratioN(n.ratio); stages++; ratios.push(n.ratio); } });
@@ -47,17 +47,48 @@
   // ---------------- official codes ----------------
   // FDC -> F{feeder}-PS{cabinet splitter}; FDB -> F01-PS01-P01-D01-FDB01 (feeder - primary splitter - port - distribution cable - box)
   SP.codeFor = (f, ps, p, d, b) => 'F' + pad(f) + '-PS' + pad(ps) + '-P' + pad(p) + '-D' + pad(d) + '-FDB' + pad(b);
+  // F = feeder (one per cabinet) · PS = the cabinet's primary splitter · P = its output · D = the distribution cable that leaves
+  // the cabinet · FDB = the box's place along that cable. Codes already given never change unless "recode all" is asked for.
+  const BOX_CODE = /^F(\d+)-PS(\d+)-P(\d+)-D(\d+)-FDB(\d+)$/, CAB_CODE = /^F(\d+)-PS(\d+)$/;
   SP.autoCodes = function (onlyEmpty) {
-    const S = FT.state, rows = SP.analyze(), fdcs = Object.values(S.nodes).filter(n => n.type === 'sk'); let maxF = 0;
-    Object.values(S.nodes).forEach(n => { const m = /^F(\d+)-PS/.exec(n.code || ''); if (m) maxF = Math.max(maxF, +m[1]); });
-    const fnum = {}; fdcs.forEach(f => { if (onlyEmpty && f.code) { fnum[f.id] = +((/^F(\d+)/.exec(f.code) || [])[1]) || 0; } if (!fnum[f.id]) fnum[f.id] = ++maxF; if (!onlyEmpty || !f.code) f.code = 'F' + pad(fnum[f.id]) + '-PS' + pad(1); });
-    const per = {}; let n = 0;
-    rows.filter(r => r.fed).sort((a, b) => a.node.name.localeCompare(b.node.name, undefined, { numeric: true })).forEach(r => {
-      const fdc = r.path.map(id => S.nodes[id]).filter(x => x && x.type === 'sk').pop(); if (!fdc) return; if (onlyEmpty && r.node.code) return;
-      const k = (per[fdc.id] = (per[fdc.id] || 0) + 1) - 1, s1 = Math.max(1, ratioN(fdc.ratio) || 4), ps = Math.floor(k / s1) + 1, p = k % s1 + 1;
-      r.node.code = SP.codeFor(fnum[fdc.id], ps, p, 1, 1); n++;
+    const S = FT.state;
+    if (!onlyEmpty) Object.values(S.nodes).forEach(n => { if (BOX_CODE.test(n.code || '') || CAB_CODE.test(n.code || '')) n.code = ''; });
+    const rows = SP.analyze().filter(r => r.fed), adj = SP.graph(), trees = {}, treeOf = id => trees[id] || (trees[id] = SP.tree(id, adj));
+    const taken = new Set(Object.values(S.nodes).map(n => n.code).filter(Boolean));
+    const fdcs = Object.values(S.nodes).filter(n => n.type === 'sk').sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    let maxF = 0, done = 0; Object.values(S.nodes).forEach(n => { const m = /^F(\d+)-PS/.exec(n.code || ''); if (m) maxF = Math.max(maxF, +m[1]); });
+    const fnum = {};
+    fdcs.forEach(f => {
+      const m = /^F(\d+)-PS/.exec(f.code || ''); if (m) { fnum[f.id] = +m[1]; return; }
+      fnum[f.id] = ++maxF; if (!f.code) { f.code = 'F' + pad(fnum[f.id]) + '-PS' + pad(1); taken.add(f.code); done++; }
     });
-    return n;
+    // where every box hangs: its cabinet, the cable that leaves the cabinet towards it, and how far it is along that route
+    const spliced = {}; FT.fiber.analyze().boxes.forEach(b => { if (b.reached && b.node.type === 'bk' && !spliced[b.node.id]) spliced[b.node.id] = b.steps; });
+    const items = [];
+    rows.forEach(r => {
+      let at = -1; r.path.forEach((id, i) => { if (S.nodes[id] && S.nodes[id].type === 'sk') at = i; });
+      if (at < 0 || at >= r.path.length - 1) return;
+      const fdc = S.nodes[r.path[at]], t = treeOf(r.olt.id), step = (spliced[r.node.id] || []).find(x => x.type === 'splitter' && x.node === fdc.id);
+      items.push({ r, fdc, cable: t.prev[r.path[at + 1]][1], dist: r.len - (t.dist[fdc.id] || 0), port: step && step.port ? { ps: +String(step.key).split('#').pop(), p: step.port } : null });
+    });
+    items.sort((a, b) => a.fdc.id.localeCompare(b.fdc.id) || a.dist - b.dist || a.r.node.name.localeCompare(b.r.node.name, undefined, { numeric: true }));
+    const D = {}, nextBox = {}, pairs = {};
+    const bag = (o, k, make) => o[k] || (o[k] = make());
+    items.forEach(it => { // what the existing codes already occupy
+      const m = BOX_CODE.exec(it.r.node.code || ''); if (!m) return;
+      bag(D, it.fdc.id, () => ({}))[it.cable] = +m[4]; const k = it.fdc.id + '/' + (+m[4]); nextBox[k] = Math.max(nextBox[k] || 0, +m[5]); bag(pairs, it.fdc.id, () => new Set()).add(+m[2] + ':' + +m[3]);
+    });
+    items.forEach(it => { if (it.port) bag(pairs, it.fdc.id, () => new Set()).add(it.port.ps + ':' + it.port.p); });
+    items.forEach(it => {
+      const n = it.r.node; if (n.code) return;
+      const dm = bag(D, it.fdc.id, () => ({})); if (!dm[it.cable]) dm[it.cable] = Math.max(0, ...Object.values(dm)) + 1;
+      let port = it.port;
+      if (!port) { const used = bag(pairs, it.fdc.id, () => new Set()), per = Math.max(1, FT.fiber.ratioN(it.fdc.ratio) || 4); let k = 0; while (used.has((Math.floor(k / per) + 1) + ':' + (k % per + 1))) k++; port = { ps: Math.floor(k / per) + 1, p: k % per + 1 }; used.add(port.ps + ':' + port.p); }
+      const key = it.fdc.id + '/' + dm[it.cable]; let code;
+      do { nextBox[key] = (nextBox[key] || 0) + 1; code = SP.codeFor(fnum[it.fdc.id], port.ps, port.p, dm[it.cable], nextBox[key]); } while (taken.has(code));
+      n.code = code; taken.add(code); done++;
+    });
+    return done;
   };
 
   // splitter outputs against flats, building by building (only buildings that have their box)
@@ -72,18 +103,21 @@
   // ---------------- compliance (SOC) ----------------
   // status: ok | bad | warn | na
   SP.soc = function () {
-    const S = FT.state, L = FT.LIMITS, rows = SP.analyze(), items = [], fed = rows.filter(r => r.fed);
+    const S = FT.state, L = FT.limits(), rows = SP.analyze(), items = [], fed = rows.filter(r => r.fed);
     const add = (id, ar_, en_, status, ar_d, en_d, refs) => items.push({ id, ar: ar_, en: en_, status, detail: ar() ? ar_d : en_d, refs: refs || [] });
     const nodes = Object.values(S.nodes), pipes = Object.values(S.pipes), cables = Object.values(S.cables);
+    const on = FT.stOn(), offAr = 'المفتاح مطفي: هاي قاعدة من المواصفات السورية', offEn = 'switch off: a rule of the Syrian specification';
+    const splitAr = 'نسبة التقسيم الكلية ≤ 1:' + L.maxSplit + ' على ' + L.maxStages + ' مراحل بالأكثر', splitEn = 'Total split ≤ 1:' + L.maxSplit + ' in at most ' + L.maxStages + ' stages';
     // 1 split
-    if (!fed.length) add('split', 'نسبة التقسيم الكلية ≤ 1:16 على مرحلتين', 'Total split ≤ 1:16 in two stages', 'na', 'لا توجد علب FDB موصولة بـ OLT بعد.', 'No FDB connected to an OLT yet.');
-    else { const bad = fed.filter(r => r.split > L.maxSplit || r.stages > L.maxStages), none = fed.filter(r => r.stages === 0), legacy = nodes.filter(n => n.ratio === '1:32'), worst = Math.max(...fed.map(r => r.split));
-      add('split', 'نسبة التقسيم الكلية ≤ 1:16 على مرحلتين', 'Total split ≤ 1:16 in two stages', bad.length || legacy.length ? 'bad' : none.length ? 'warn' : 'ok',
-        bad.length ? bad.length + ' علبة FDB تتجاوز (الأسوأ 1:' + worst + ') — ' + (legacy.length ? legacy.length + ' مقسّم 1:32 غير مسموح' : '') : none.length ? none.length + ' علبة بلا أي مقسّم على مسارها (حدّد نسبة المقسّم)' : 'الأسوأ 1:' + worst + ' من ' + fed.length + ' علبة',
-        bad.length ? bad.length + ' FDB over the limit (worst 1:' + worst + ')' + (legacy.length ? ' — ' + legacy.length + ' splitter(s) 1:32 not allowed' : '') : none.length ? none.length + ' FDB with no splitter on its path (set the splitter ratio)' : 'worst 1:' + worst + ' over ' + fed.length + ' FDB', bad.map(r => r.node.id)); }
+    if (!fed.length) add('split', splitAr, splitEn, 'na', 'لا توجد علب FDB موصولة بـ OLT بعد.', 'No FDB connected to an OLT yet.');
+    else { const bad = fed.filter(r => r.split > L.maxSplit || r.stages > L.maxStages), none = fed.filter(r => r.stages === 0), legacy = nodes.filter(n => n.ratio && ratioN(n.ratio) > L.maxSplit), worst = Math.max(...fed.map(r => r.split));
+      add('split', splitAr, splitEn, bad.length || legacy.length ? 'bad' : none.length ? 'warn' : 'ok',
+        bad.length ? bad.length + ' علبة FDB تتجاوز (الأسوأ 1:' + worst + ') — ' + (legacy.length ? legacy.length + ' مقسّم نسبتو فوق الحد' : '') : none.length ? none.length + ' علبة بلا أي مقسّم على مسارها (حدّد نسبة المقسّم)' : 'الأسوأ 1:' + worst + ' من ' + fed.length + ' علبة',
+        bad.length ? bad.length + ' FDB over the limit (worst 1:' + worst + ')' + (legacy.length ? ' — ' + legacy.length + ' splitter(s) above the limit' : '') : none.length ? none.length + ' FDB with no splitter on its path (set the splitter ratio)' : 'worst 1:' + worst + ' over ' + fed.length + ' FDB', bad.map(r => r.node.id)); }
     // 2 loss
-    if (!fed.length) add('loss', 'الفقد الكلي عند الـ ONT ≤ 28 dB', 'Total loss at the ONT ≤ 28 dB', 'na', '—', '—');
-    else { const bad = fed.filter(r => r.loss > L.maxLoss), mx = Math.max(...fed.map(r => r.loss)), loud = fed.filter(r => r.strong); add('loss', 'الفقد الكلي عند الـ ONT ≤ 28 dB', 'Total loss at the ONT ≤ 28 dB', bad.length ? 'bad' : mx > L.maxLoss - 2 || loud.length ? 'warn' : 'ok', 'الأسوأ ' + mx.toFixed(1) + ' dB' + (bad.length ? ' — ' + bad.length + ' علبة تتجاوز' : '') + (loud.length ? ' — ' + loud.length + ' علبة إشارتها أقوى من تحمّل الأجهزة (يلزم مخمّد)' : ''), 'worst ' + mx.toFixed(1) + ' dB' + (bad.length ? ' — ' + bad.length + ' FDB over' : '') + (loud.length ? ' — ' + loud.length + ' FDB too strong for the receivers (attenuator needed)' : ''), bad.concat(loud).map(r => r.node.id)); }
+    const limits = [...new Set(fed.map(r => r.limit))], limTxt = limits.length === 1 ? limits[0] + ' dB' : '', lossAr = 'الفقد الكلي عند الـ ONT ضمن الحد' + (limTxt ? ' (≤ ' + limTxt + ')' : ' لكل قطعة'), lossEn = 'Total loss at the ONT within the limit' + (limTxt ? ' (≤ ' + limTxt + ')' : ' of each part');
+    if (!fed.length) add('loss', lossAr, lossEn, 'na', '—', '—');
+    else { const bad = fed.filter(r => r.loss > r.limit), mx = Math.max(...fed.map(r => r.loss)), loud = fed.filter(r => r.strong); add('loss', lossAr, lossEn, bad.length ? 'bad' : fed.some(r => r.loss > r.limit - 2) || loud.length ? 'warn' : 'ok', 'الأسوأ ' + mx.toFixed(1) + ' dB' + (bad.length ? ' — ' + bad.length + ' علبة تتجاوز' : '') + (loud.length ? ' — ' + loud.length + ' علبة إشارتها أقوى من تحمّل الأجهزة (يلزم مخمّد)' : ''), 'worst ' + mx.toFixed(1) + ' dB' + (bad.length ? ' — ' + bad.length + ' FDB over' : '') + (loud.length ? ' — ' + loud.length + ' FDB too strong for the receivers (attenuator needed)' : ''), bad.concat(loud).map(r => r.node.id)); }
     // every flat needs its own splitter output
     const served = SP.capacity();
     if (!served.length) add('ports', 'منافذ كافية لكل شقق المبنى', 'Enough ports for every flat of a building', 'na', 'لا مبانٍ إلها علبة بعد.', 'No building has a box yet.');
@@ -99,15 +133,15 @@
     const unfed = rows.filter(r => !r.fed);
     add('fed', 'كل FDB موصولة بكبل حتى الـ OLT', 'Every FDB is connected by cable to the OLT', !fdbs.length ? 'na' : unfed.length ? 'bad' : 'ok', unfed.length ? unfed.length + ' علبة غير موصولة بأي OLT' : fdbs.length + ' علبة موصولة', unfed.length ? unfed.length + ' FDB not connected to any OLT' : fdbs.length + ' FDB connected', unfed.map(r => r.node.id));
     // 5 ratios
-    const badR = nodes.filter(n => n.ratio && !FT.SPLITTER_LOSS[n.ratio] || n.ratio === '1:32'), noR = nodes.filter(n => (n.type === 'bk' || n.type === 'sk') && !n.ratio);
-    add('ratios', 'نسب المقسّمات المسموحة: 1:2 · 1:4 · 1:8 · 1:16', 'Allowed splitter ratios: 1:2, 1:4, 1:8, 1:16', badR.length ? 'bad' : noR.length ? 'warn' : 'ok', badR.length ? badR.length + ' علبة بنسبة غير مسموحة' : noR.length ? noR.length + ' علبة FDC/FDB بلا نسبة مقسّم' : 'كل النسب مطابقة', badR.length ? badR.length + ' box(es) with a ratio that is not allowed' : noR.length ? noR.length + ' FDC/FDB without a splitter ratio' : 'all ratios comply', badR.concat(noR).map(n => n.id));
+    const badR = nodes.filter(n => n.ratio && (on ? !FT.ST_RATIOS.includes(n.ratio) : ratioN(n.ratio) > L.maxSplit)), noR = nodes.filter(n => (n.type === 'bk' || n.type === 'sk') && !n.ratio);
+    add('ratios', on ? 'نسب المقسّمات المسموحة: 1:2 · 1:4 · 1:8 · 1:16' : 'نسب المقسّمات لحد 1:' + L.maxSplit, on ? 'Allowed splitter ratios: 1:2, 1:4, 1:8, 1:16' : 'Splitter ratios up to 1:' + L.maxSplit, badR.length ? 'bad' : noR.length ? 'warn' : 'ok', badR.length ? badR.length + ' علبة بنسبة غير مسموحة' : noR.length ? noR.length + ' علبة FDC/FDB بلا نسبة مقسّم' : 'كل النسب مطابقة', badR.length ? badR.length + ' box(es) with a ratio that is not allowed' : noR.length ? noR.length + ' FDC/FDB without a splitter ratio' : 'all ratios comply', badR.concat(noR).map(n => n.id));
     // 6 MH/HH spacing
     const longP = pipes.filter(p => p.ptype !== 'aerial' && FT.pathLen(p.pts) > L.maxSpan);
     cables.forEach(c => { if (c.shared && c.segs && c.segs.some(s => FT.pathLen(s) > L.maxSpan + 0.5)) longP.push(c); });
-    add('span', 'المسافة بين المناهل/الغرف ≤ 250 م', 'Distance between MH/HH ≤ 250 m', !pipes.length ? 'na' : longP.length ? 'bad' : 'ok', longP.length ? longP.length + ' أنبوب أطول من 250 م (أضف HH وسيطة)' : 'كل الأنابيب ≤ 250 م', longP.length ? longP.length + ' pipe(s) longer than 250 m (add an intermediate HH)' : 'all pipes ≤ 250 m', longP.map(p => p.id));
+    add('span', 'المسافة بين المناهل/الغرف ≤ ' + L.maxSpan + ' م', 'Distance between MH/HH ≤ ' + L.maxSpan + ' m', !pipes.length ? 'na' : longP.length ? 'bad' : 'ok', longP.length ? longP.length + ' أنبوب أطول من ' + L.maxSpan + ' م (أضف HH وسيطة)' : 'كل الأنابيب ≤ ' + L.maxSpan + ' م', longP.length ? longP.length + ' pipe(s) longer than ' + L.maxSpan + ' m (add an intermediate HH)' : 'all pipes ≤ ' + L.maxSpan + ' m', longP.map(p => p.id));
     // 7 trench
     const buried = pipes.filter(p => p.ptype !== 'aerial'), badT = buried.filter(p => (p.depth || 30) > L.trenchDepth || (p.width || 6) > L.trenchWidth || (p.cover == null ? 10 : p.cover) < L.minCover);
-    add('trench', 'الخندق الدقيق: عمق ≤ 30 سم، عرض ≤ 6 سم، غطاء ≥ 10 سم', 'Micro-trench: depth ≤ 30 cm, width ≤ 6 cm, cover ≥ 10 cm', !buried.length ? 'na' : badT.length ? 'bad' : 'ok', badT.length ? badT.length + ' أنبوب بأبعاد خندق مخالفة' : buried.length + ' أنبوب ضمن الحدود', badT.length ? badT.length + ' pipe(s) with trench dimensions out of limits' : buried.length + ' pipe(s) within limits', badT.map(p => p.id));
+    add('trench', 'الخندق الدقيق: عمق ≤ ' + L.trenchDepth + ' سم، عرض ≤ ' + L.trenchWidth + ' سم، غطاء ≥ ' + L.minCover + ' سم', 'Micro-trench: depth ≤ ' + L.trenchDepth + ' cm, width ≤ ' + L.trenchWidth + ' cm, cover ≥ ' + L.minCover + ' cm', !buried.length ? 'na' : badT.length ? 'bad' : 'ok', badT.length ? badT.length + ' أنبوب بأبعاد خندق مخالفة' : buried.length + ' أنبوب ضمن الحدود', badT.length ? badT.length + ' pipe(s) with trench dimensions out of limits' : buried.length + ' pipe(s) within limits', badT.map(p => p.id));
     // 8 fill / ways
     const use = {}; cables.forEach(c => FT.cableSpans(c).forEach(s => { if (s.pipe) (use[s.pipe] = use[s.pipe] || []).push(c); }));
     const badF = []; let shared = 0; pipes.forEach(p => { const cat = FT.PIPE_CAT.find(x => x.id === p.cat), cs = use[p.id] || []; if (!cat) return;
@@ -133,6 +167,7 @@
     // 12 scope
     const drops = cables.filter(c => (FT.CABLE_CAT.find(x => x.id === c.cat) || {}).group === 'Drop');
     add('scope', 'نطاق المقاول ينتهي عند FDB (المشترك والتمديد الداخلي من عمل ST)', 'Contractor scope ends at the FDB (drop and in-building are ST work)', drops.length ? 'warn' : 'ok', drops.length ? drops.length + ' كبل مشترك مرسوم — للتخطيط فقط وخارج نطاق المقاول' : 'لا كبلات مشترك', drops.length ? drops.length + ' drop cable(s) drawn — planning only, outside the contractor scope' : 'no drop cables', []);
+    if (!on) items.forEach(i => { if (['aerial', 'fibre', 'scope'].includes(i.id)) { i.status = 'na'; i.detail = ar() ? offAr : offEn; i.refs = []; } });
     return { items, rows, ok: items.filter(i => i.status === 'ok').length, bad: items.filter(i => i.status === 'bad').length, warn: items.filter(i => i.status === 'warn').length };
   };
   const ICON = { ok: '✔', bad: '✘', warn: '⚠', na: '–' }, COL = { ok: 'var(--ok)', bad: 'var(--bad)', warn: 'var(--warn)', na: 'var(--mu)' };
@@ -156,22 +191,23 @@
   SP.budgetHtml = function () {
     const fdb = SP.analyze().filter(r => r.fed).sort((a, b) => b.loss - a.loss).slice(0, 30), subs = SP.subRows().slice(0, 30);
     if (!fdb.length && !subs.length) return '<p class="d">OLT + FDB/ONT + ' + (ar() ? 'كبلات' : 'cables') + ' → ' + FT.t('an_budget') + '</p>';
-    const L = FT.LIMITS.maxLoss, C = FT.fiber.cfg(), rxc = rx => rx > C.onuSens + C.warnMargin ? 'var(--ok)' : rx > C.onuSens ? 'var(--warn)' : 'var(--bad)';
-    const line = (nm, r) => '<tr><td>' + esc(nm) + '</td><td>' + r.km.toFixed(2) + '</td><td>1:' + r.split + '</td><td style="color:' + (r.loss > L ? 'var(--bad)' : r.loss > L - 2 ? 'var(--warn)' : 'var(--ok)') + '">' + r.loss.toFixed(1) + '</td><td style="color:' + rxc(r.rx) + '">' + r.rx.toFixed(1) + ' dBm</td></tr>';
+    const C = FT.fiber.cfg(), rxc = rx => rx > C.onuSens + C.warnMargin ? 'var(--ok)' : rx > C.onuSens ? 'var(--warn)' : 'var(--bad)';
+    const line = (nm, r) => '<tr><td>' + esc(nm) + '</td><td>' + r.km.toFixed(2) + '</td><td>1:' + r.split + '</td><td style="color:' + (r.loss > r.limit ? 'var(--bad)' : r.loss > r.limit - 2 ? 'var(--warn)' : 'var(--ok)') + '">' + r.loss.toFixed(1) + '</td><td style="color:' + rxc(r.rx) + '">' + r.rx.toFixed(1) + ' dBm</td></tr>';
     let h = '<table class="t"><tr><th></th><th>km</th><th>1:N</th><th>dB</th><th>Rx</th></tr>';
     fdb.forEach(r => { h += line(r.node.code || r.node.name, r); });
     subs.forEach(r => { h += r.fed ? line(r.sub.name, r) : '<tr><td>' + esc(r.sub.name) + '</td><td colspan="4" style="color:var(--warn)">' + (ar() ? 'غير موصول بكبل من OLT' : 'no cable path from the OLT') + '</td></tr>'; });
-    return h + '</table><p class="d">' + (ar() ? 'الحد الأقصى ' + L + ' dB · 1:16 كحد أقصى · الأسوأ أولًا' : 'limit ' + L + ' dB · 1:16 max · worst first') + '</p>';
+    return h + '</table><p class="d">' + FT.modeLine(ar()) + (ar() ? ' · الأسوأ أولًا' : ' · worst first') + '</p>';
   };
 
   // ---------------- dialog ----------------
   SP.open = function () {
     const soc = SP.soc(), D = () => FT.deliver, b = (id, l, cls) => '<button class="btn ' + (cls || '') + '" id="' + id + '">' + l + '</button>';
-    const body = '<div class="kv"><span style="color:var(--ok)">✔ ' + soc.ok + '</span><span style="color:var(--warn)">⚠ ' + soc.warn + '</span><span style="color:var(--bad)">✘ ' + soc.bad + '</span></div>' + SP.table(soc) +
-      '<h4 style="color:var(--hot2);margin:14px 0 6px">' + FT.t('soc_deliver') + '</h4><div class="seg">' + b('dvCodes', FT.t('dv_codes')) + b('dvPack', FT.t('dv_pack'), 'pri') + b('dvGpkg', 'GeoPackage (QGIS)') + b('dvKmz', 'KMZ (KML 2.2)') + b('dvLld', FT.t('dv_lld')) + b('dvBom', FT.t('dv_bom')) + b('dvSec', FT.t('dv_sec')) + b('dvOtdr', FT.t('dv_otdr')) + b('dvMtpl', ar() ? 'قالب القياسات (CSV)' : 'Readings sheet (CSV)') + b('dvMimp', ar() ? '⬆ استيراد القياسات' : '⬆ Import readings') + b('dvState', ar() ? 'حالة التنفيذ (CSV)' : 'Build state (CSV)') + b('dvDxf', 'DXF') + b('dvGeo', 'GeoJSON') + '</div><p class="d" style="margin-top:8px">' + FT.t('soc_note') + '</p>';
+    const body = '<p class="d" style="color:' + (FT.stOn() ? 'var(--ok)' : 'var(--warn)') + '">' + FT.modeLine(ar()) + '</p><div class="kv"><span style="color:var(--ok)">✔ ' + soc.ok + '</span><span style="color:var(--warn)">⚠ ' + soc.warn + '</span><span style="color:var(--bad)">✘ ' + soc.bad + '</span></div>' + SP.table(soc) +
+      '<h4 style="color:var(--hot2);margin:14px 0 6px">' + FT.t('soc_deliver') + '</h4><div class="seg">' + b('dvCodes', FT.t('dv_codes')) + b('dvRecode', ar() ? '↻ إعادة ترميز الكل' : '↻ Recode all') + b('dvPack', FT.t('dv_pack'), 'pri') + b('dvGpkg', 'GeoPackage (QGIS)') + b('dvKmz', 'KMZ (KML 2.2)') + b('dvLld', FT.t('dv_lld')) + b('dvBom', FT.t('dv_bom')) + b('dvSec', FT.t('dv_sec')) + b('dvOtdr', FT.t('dv_otdr')) + b('dvMtpl', ar() ? 'قالب القياسات (CSV)' : 'Readings sheet (CSV)') + b('dvMimp', ar() ? '⬆ استيراد القياسات' : '⬆ Import readings') + b('dvState', ar() ? 'حالة التنفيذ (CSV)' : 'Build state (CSV)') + b('dvDxf', 'DXF') + b('dvGeo', 'GeoJSON') + '</div><p class="d" style="margin-top:8px">' + FT.t('soc_note') + '</p>';
     FT.UI.modal(FT.t('soc_title'), body, [{ label: FT.t('close') }], root => {
       const on = (id, fn) => { const e = root.querySelector('#' + id); if (e) e.onclick = fn; };
-      on('dvCodes', () => { FT.commit(); const n = SP.autoCodes(true); FT.changed('codes'); FT.UI.toast((ar() ? 'رُمّزت ' : 'Coded ') + n + ' FDB'); SP.open(); });
+      on('dvCodes', () => { FT.commit(); const n = SP.autoCodes(true); FT.changed('codes'); FT.UI.toast((ar() ? 'رمّزنا ' + n + ' عنصر. الرموز القديمة ما تغيّرت' : 'Coded ' + n + ' item(s). Existing codes were kept')); SP.open(); });
+      on('dvRecode', async () => { if (!(await FT.UI.confirmBox(ar() ? 'إعادة ترميز كل الخزائن والعلب من جديد؟ الرموز الحالية بتتغيّر، فإذا انكتبت بالميدان أو بتقرير قديم بتصير مختلفة.' : 'Recode every cabinet and box? Current codes change, so labels in the field or old reports will differ.', true))) return; FT.commit(); const n = SP.autoCodes(false); FT.changed('codes'); FT.UI.toast((ar() ? 'انعاد ترميز ' : 'Recoded ') + n); SP.open(); });
       on('dvPack', () => D().pack()); on('dvGpkg', () => D().gpkg()); on('dvKmz', () => D().kmz()); on('dvLld', () => D().lldCsv()); on('dvBom', () => FT.exp.reportCsv(null)); on('dvSec', () => D().sections()); on('dvOtdr', () => D().otdr()); on('dvMtpl', () => FT.field.downloadTemplate()); on('dvMimp', () => FT.field.pickImport()); on('dvState', () => FT.exp.download('ftth_build_state.csv', new Blob([FT.field.csvState()], { type: 'text/csv;charset=utf-8' })));
       on('dvDxf', () => { FT.UI.closeModal(); FT.exp.area = { mode: null, ring: null }; FT.exp.openDxf(); }); on('dvGeo', () => FT.exp.geojson());
     });

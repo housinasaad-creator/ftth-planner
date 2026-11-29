@@ -28,8 +28,45 @@
     'B+': { oltTx: 1.5, oltTxMax: 5, onuSens: -27, onuOver: -8, onuTx: 0.5, onuTxMax: 5, oltSens: -28, oltOver: -8 },
     'C+': { oltTx: 3, oltTxMax: 7, onuSens: -30, onuOver: -8, onuTx: 0.5, onuTxMax: 5, oltSens: -32, oltOver: -12 },
   };
-  F.cfg = function () { return Object.assign({}, F.DEFAULTS, (FT.state.cfg && FT.state.cfg.budget) || {}); };
-  F.splitterLoss = r => { const own = FT.state.cfg && FT.state.cfg.splitterLoss; return own && own[r] != null ? +own[r] : (FT.SPLITTER_LOSS[r] || 0); };
+  // while the Syrian-spec switch is on, the values the specification fixes cannot be overridden by the project
+  F.ST_KEYS = ['att1310', 'att1490', 'fusion', 'connector', 'maxLoss'];
+  F.cfg = function () {
+    const own = Object.assign({}, (FT.state.cfg && FT.state.cfg.budget) || {});
+    if (FT.stOn()) F.ST_KEYS.forEach(k => delete own[k]);
+    const out = Object.assign({}, F.DEFAULTS, own); out.maxLoss = FT.limits().maxLoss; return out;
+  };
+  F.splitterLoss = r => { const own = FT.state.cfg && FT.state.cfg.splitterLoss; if (own && own[r] != null && !(FT.stOn() && FT.ST_RATIOS.includes(r))) return +own[r]; return FT.SPLITTER_LOSS[r] || 0; };
+
+  // ---------------- SFP optics: one part per OLT, and another for a single PON port when needed ----------------
+  F.SFP_KEYS = ['oltTx', 'oltTxMax', 'onuSens', 'onuOver', 'onuTx', 'onuTxMax', 'oltSens', 'oltOver'];
+  // Only values that were checked are filled in. An empty value is taken from the project's planning values and the screen says so.
+  F.SFP = {
+    'B': { note: '' }, 'B+': { oltTx: 1.5, oltTxMax: 5, onuSens: -27, onuOver: -8, onuTx: 0.5, onuTxMax: 5, oltSens: -28, oltOver: -8, lossMax: 28 },
+    'C': { note: '' }, 'C+': { oltTx: 3, oltTxMax: 7, onuSens: -30, onuOver: -8, onuTx: 0.5, onuTxMax: 5, oltSens: -32, oltOver: -12, lossMax: 32 },
+    'C++': { oltTx: 6, oltTxMax: 8, oltSens: -31, note: 'TP-Link DS-PMA-C++' }, 'C+++': { note: '' },
+  };
+  F.sfps = function () {
+    const own = (FT.state.cfg && FT.state.cfg.sfp) || {}, out = {};
+    Object.keys(F.SFP).concat(Object.keys(own)).forEach(id => { if (!out[id] && !(own[id] && own[id].gone)) out[id] = Object.assign({}, F.SFP[id] || {}, own[id] || {}); });
+    return out;
+  };
+  const has = v => v !== undefined && v !== null && v !== '' && !isNaN(+v);
+  F.sfpMissing = id => { const s = F.sfps()[id]; return s ? F.SFP_KEYS.filter(k => !has(s[k])) : F.SFP_KEYS.slice(); };
+  F.sfpId = (oltId, port) => { const n = FT.state.nodes[oltId]; if (!n) return ''; return (port && n.sfpBy && n.sfpBy[port]) || n.sfp || ''; };
+  // the equipment values of one OLT (or one of its PON ports); empty object = the project's planning values, as before
+  F.opticsFor = function (oltId, port) {
+    const n = FT.state.nodes[oltId], out = {}; if (!n || n.type !== 'olt') return out;
+    const ownPort = !!(port && n.sfpBy && n.sfpBy[port]), id = F.sfpId(oltId, port), s = F.sfps()[id];
+    if (s) { F.SFP_KEYS.forEach(k => { if (has(s[k])) out[k] = +s[k]; }); if (has(s.lossMax)) out.lossMax = +s.lossMax; out.sfp = id; out.sfpMissing = F.sfpMissing(id).length; }
+    if (!ownPort && n.sfp === 'custom' && has(n.txp)) { out.oltTx = +n.txp; out.oltTxMax = +n.txp; out.sfp = 'custom'; }
+    return out;
+  };
+  // the largest loss this path may have: the specification's, or the project's own value, or else the budget of the SFP class
+  F.lossLimit = function (optics) {
+    if (FT.stOn()) return FT.LIMITS.maxLoss;
+    const cfg = FT.state.cfg || {}, own = (cfg.limits && cfg.limits.maxLoss) != null ? cfg.limits.maxLoss : (cfg.budget && cfg.budget.maxLoss);
+    return own != null ? +own : optics && optics.lossMax != null ? optics.lossMax : FT.LIMITS.maxLoss;
+  };
 
   // ---------------- ends ----------------
   F.key = e => !e ? '' : e.c != null ? 'c:' + e.c + ':' + e.f : e.s != null ? 's:' + e.s + ':' + e.p : e.o != null ? 'o:' + e.o : 't';
@@ -183,7 +220,8 @@
   //   connectors = the two end ones + boxConn in every cabinet / box on the path
   //   splices    = boxSplice in every cabinet / box + holeSplice in every manhole / handhole, or the drawn splices if there are more
   F.compose = function (o) {
-    const C = F.cfg(), boxes = o.boxes || 0, holes = o.holes || 0, drawn = o.drawn || 0, ratios = o.ratios || [];
+    const C = Object.assign(F.cfg(), o.optics || {}), boxes = o.boxes || 0, holes = o.holes || 0, drawn = o.drawn || 0, ratios = o.ratios || [];
+    const limit = F.lossLimit(o.optics);
     const dropM = o.dropM || 0, routeM = o.metres || 0, m = routeM * (1 + C.waste / 100) + 2 * C.slackEnd * Math.max(1, boxes) + C.slackHole * holes, km = (m + dropM) / 1000;
     const boxConnectors = C.boxConn * boxes, conn = C.connectors + boxConnectors, fus = Math.max(drawn, C.boxSplice * boxes + C.holeSplice * holes);
     const splitterDb = ratios.reduce((a, r) => a + F.splitterLoss(r), 0);
@@ -191,11 +229,11 @@
     const down = dir(C.att1490), up = dir(C.att1310);
     down.tx = C.oltTx; down.rx = C.oltTx - down.total; down.sens = C.onuSens; down.margin = down.rx - C.onuSens;
     up.tx = C.onuTx; up.rx = C.onuTx - up.total; up.sens = C.oltSens; up.margin = up.rx - C.oltSens;
-    const worstLoss = Math.max(down.total, up.total), sensMargin = Math.min(down.margin, up.margin), lossMargin = C.maxLoss - worstLoss;
+    const worstLoss = Math.max(down.total, up.total), sensMargin = Math.min(down.margin, up.margin), lossMargin = limit - worstLoss;
     // a link with too little loss reaches the receiver stronger than it can take (for class B+ this is the 13 dB minimum of the class)
     const minLoss = Math.max(C.oltTxMax - C.onuOver, C.onuTxMax - C.oltOver), tooStrong = Math.min(down.total, up.total) < minLoss;
     const status = lossMargin < 0 || sensMargin < 0 ? 'bad' : lossMargin < C.warnMargin || sensMargin < C.warnMargin || tooStrong ? 'warn' : 'ok';
-    return { minLoss, tooStrong, spare: Math.min(lossMargin, sensMargin) - C.warnMargin, routeM, slackM: m - routeM, fibreM: m, dropM, km, boxes, holes, fusions: fus, drawnFusions: drawn, assumedFusions: fus - drawn, connectors: conn, boxConnectors, ratios, split: ratios.reduce((a, r) => a * (F.ratioN(r) || 1), 1), down, up, worstLoss, lossMargin, sensMargin, critical: up.margin < down.margin ? 'up' : 'down', status };
+    return { limit, sfp: (o.optics && o.optics.sfp) || '', sfpMissing: (o.optics && o.optics.sfpMissing) || 0, minLoss, tooStrong, spare: Math.min(lossMargin, sensMargin) - C.warnMargin, routeM, slackM: m - routeM, fibreM: m, dropM, km, boxes, holes, fusions: fus, drawnFusions: drawn, assumedFusions: fus - drawn, connectors: conn, boxConnectors, ratios, split: ratios.reduce((a, r) => a * (F.ratioN(r) || 1), 1), down, up, worstLoss, lossMargin, sensMargin, critical: up.margin < down.margin ? 'up' : 'down', status };
   };
   const countNodes = ids => { let boxes = 0, holes = 0; ids.forEach(id => { const n = FT.state.nodes[id]; if (!n) return; if (FT.BOX_TYPES.includes(n.type)) boxes++; else if (n.type === 'mh' || n.type === 'hh') holes++; }); return { boxes, holes }; };
   // every node the light passes on a walked path
@@ -212,14 +250,14 @@
   // a path that has been walked strand by strand
   F.budget = function (steps, opt) {
     opt = opt || {};
-    let m = 0, drawn = 0; const ratios = [];
+    let m = 0, drawn = 0; const ratios = [], head = steps.find(s => s.type === 'olt');
     steps.forEach(s => { if (s.type === 'strand') m += s.len; else if (s.type === 'fusion') drawn++; else if (s.type === 'splitter') ratios.push(s.ratio); });
-    return F.compose(Object.assign({ metres: m, dropM: opt.assumeDrop ? F.cfg().dropM : 0, drawn, ratios: ratios.reverse() }, countNodes(F.pathNodes(steps))));
+    return F.compose(Object.assign({ metres: m, dropM: opt.assumeDrop ? F.cfg().dropM : 0, drawn, ratios: ratios.reverse(), optics: head ? F.opticsFor(head.node, head.port) : null }, countNodes(F.pathNodes(steps))));
   };
   // a path not spliced yet: the same rule applied to the nodes on the cable route
   F.estimate = function (path, metres) {
     const ratios = []; path.forEach(id => { const n = FT.state.nodes[id]; if (n && n.ratio) ratios.push(n.ratio); });
-    return F.compose(Object.assign({ metres, dropM: F.cfg().dropM, ratios }, countNodes(path)));
+    return F.compose(Object.assign({ metres, dropM: F.cfg().dropM, ratios, optics: path.length ? F.opticsFor(path[0]) : null }, countNodes(path)));
   };
   // the length of cable to buy and lay: the drawn route, the waste, the loops at both ends and in the chambers it passes
   F.cableNeed = function (c) {

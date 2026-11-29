@@ -59,11 +59,11 @@
     const box = (ax, ay, bx, by, layer) => add({ layer: layer || 'SHEET', kind: 'poly', closed: true, pts: [[ax, ay], [bx, ay], [bx, by], [ax, by]] });
     let y = y1;
     // title block
-    box(px, y - 34 * u, px + PW, y);
+    box(px, y - 38 * u, px + PW, y);
     text(px + 3 * u, y - 7 * u, 4.6, 'FTTH NETWORK PLAN');
     text(px + 3 * u, y - 13.5 * u, 3.4, S.meta.name || 'Project');
-    [['Date', stamp()], ['Coordinates', 'WGS 84 / UTM zone 37N (EPSG:32637)'], ['Units', 'metres, 1:1 model space'], ['Drawn with', 'FTTH Planner']].forEach((r, i) => { text(px + 3 * u, y - (19 + i * 4.2) * u, 2.1, r[0]); text(px + 34 * u, y - (19 + i * 4.2) * u, 2.1, r[1]); });
-    y -= 40 * u;
+    [['Date', stamp()], ['Calculation', FT.stOn() ? 'Syrian Telecom specification' : 'PROJECT VALUES - not the ST spec'], ['Coordinates', 'WGS 84 / UTM zone 37N (EPSG:32637)'], ['Units', 'metres, 1:1 model space'], ['Drawn with', 'FTTH Planner']].forEach((r, i) => { text(px + 3 * u, y - (19 + i * 4.2) * u, 2.1, r[0]); text(px + 34 * u, y - (19 + i * 4.2) * u, 2.1, r[1]); });
+    y -= 44 * u;
     // legend: real symbols and real line layers
     const syms = [['FTTH_OLT', 'FTTH_OLT', 'OLT - central office', 0.8], ['FTTH_FDC', 'FTTH_FDC', 'FDC - distribution cabinet (stage 1)', 1], ['FTTH_IFDC', 'FTTH_IFDC', 'iFDC - intermediate cabinet', 1], ['FTTH_FDB', 'FTTH_FDB', 'FDB - building box (stage 2)', 1.5], ['FTTH_MH', 'FTTH_MH', 'MH - manhole', 1.5], ['FTTH_HH', 'FTTH_HH', 'HH - handhole', 2], ['FTTH_WALL_ANCHOR', 'FTTH_WALL_ANCHOR', 'WA - wall anchor (aerial)', 1.6], ['FTTH_SPLICE', 'FTTH_SPLICE', 'Splice closure', 1.6], ['FTTH_SUBSCRIBER', 'FTTH_SUBSCRIBER', 'Subscriber (ONU)', 2.4], ['FTTH_HOUSE', 'HOUSES', 'House (attributes: number, floors, FDB)', 1.1]];
     const lines = [['FTTH_CABLE_FEEDER', 'Feeder cable'], ['FTTH_CABLE_DISTRIBUTION', 'Distribution cable'], ['FTTH_CABLE_DROP', 'Drop cable'], ['FTTH_DUCT', 'Buried duct / micro-trench'], ['FTTH_DUCT_AERIAL', 'Aerial route on walls'], ['BUILDINGS', 'Building footprint'], ['ROADS', 'Road']];
@@ -79,6 +79,7 @@
       .concat(Object.keys(spl).sort().map(r => ['Splitters ' + r, spl[r]]))
       .concat(['Feeder', 'Distribution', 'Drop'].map(g => [g + ' cable (m)', sum(data.cables.filter(c => groupOf(c) === g).map(len)).toFixed(0)]))
       .concat([['Duct / trench route (m)', sum(data.pipes.map(p => FT.pathLen(p.pts))).toFixed(0)], ['Fusion splices', sum([...inA].map(id => FT.fiber.links(id).filter(l => !l.b.t && l.a.o == null && l.b.o == null).length))], ['Subscribers', Object.values(S.subs).filter(s => inA.has(s.node)).length]]);
+    if (FT.works && FT.works.dig().method) { const e = FT.works.excavation({ nodes: inA, pipes: new Set(data.pipes.map(p => p.id)), cables: new Set(data.cables.map(c => c.id)) }); q.push(['Main-line excavation (m3) - ' + e.english, e.vol.toFixed(2)]); }
     const t = table(add, px, y - 6 * u, u, 'QUANTITIES', [['Item', 78], ['Quantity', 42]], q); y -= t.h + 14 * u;
     // north arrow and scale bar
     add({ layer: 'SHEET', kind: 'insert', name: 'NORTH_ARROW', pts: [[px + 16 * u, y - 20 * u]], scale: u });
@@ -147,7 +148,7 @@
   };
 
   X.openDxf = function () {
-    const t = FT.t, st = X.dxfOpt = X.dxfOpt || { content: 'drawing', cables: 1, pipes: 1, nodes: 1, splices: 1, text: 1, frame: 1, houses: 1, sheet: 1, bld: 1, roads: 1, rname: 0, nums: 1 };
+    const t = FT.t, st = X.dxfOpt = X.dxfOpt || { content: 'map', cables: 1, pipes: 1, nodes: 1, splices: 1, text: 1, frame: 1, houses: 1, sheet: 1, bld: 1, roads: 1, rname: 0, nums: 1 };
     const ready = () => !!currentRing();
     const areaOn = k => (k === 'rect' ? X.area.mode === 'draw' && X.area.rect : k === 'draw' ? X.area.mode === 'draw' && !X.area.rect : X.area.mode === k);
     const body = () => {
@@ -228,7 +229,7 @@
 
   // ---------------- CSV / JSON / print ----------------
   X.csv = function (rows) { return '﻿' + rows.map(r => r.map(v => { v = v == null ? '' : String(v); return /[",\n;]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(',')).join('\r\n'); };
-  X.reportCsv = function (scope) { const c = FT.cost(scope), hp = FT.hasPrices(), rows = [hp ? ['type', 'item', 'qty', 'unit', 'unit_price_' + FT.cur().toLowerCase(), 'total_' + FT.cur().toLowerCase()] : ['type', 'item', 'qty', 'unit']].concat(c.lines.map(r => hp ? [r.kind, r.name, r.unit === 'm' ? r.qty.toFixed(2) : r.qty, r.unit, r.price, r.total.toFixed(2)] : [r.kind, r.name, r.unit === 'm' ? r.qty.toFixed(2) : r.qty, r.unit])).concat(hp ? [['', 'TOTAL', '', '', '', c.total.toFixed(2)]] : []); download('ftth_report_' + stamp() + '.csv', X.csv(rows), 'text/csv;charset=utf-8'); };
+  X.reportCsv = function (scope) { const c = FT.cost(scope), hp = FT.hasPrices(), rows = [hp ? ['type', 'item', 'qty', 'unit', 'unit_price_' + FT.cur().toLowerCase(), 'total_' + FT.cur().toLowerCase()] : ['type', 'item', 'qty', 'unit']].concat(c.lines.slice().sort((a, b) => FT.works.isWork(a) - FT.works.isWork(b)).map(r => hp ? [(FT.works.isWork(r) ? 'works: ' : 'materials: ') + r.kind, r.name, r.unit === 'm' ? r.qty.toFixed(2) : r.qty, r.unit, r.price, r.total.toFixed(2)] : [r.kind, r.name, r.unit === 'm' ? r.qty.toFixed(2) : r.qty, r.unit])).concat(hp ? [['', 'TOTAL', '', '', '', c.total.toFixed(2)]] : []); rows.unshift([FT.modeLine(FT.lang === 'ar')]); download('ftth_report_' + stamp() + '.csv', X.csv(rows), 'text/csv;charset=utf-8'); };
   X.saveJson = function () { download('ftth_project_' + stamp() + '.json', JSON.stringify(FT.state), 'application/json'); };
   X.print = function (scope) { if (FT.rep) return FT.rep.open(scope, null);
     const c = FT.cost(scope), w = window.open('', '_blank'); if (!w) { U().toast('Allow pop-ups'); return; }

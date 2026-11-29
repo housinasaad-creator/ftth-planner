@@ -39,7 +39,7 @@
     cables.forEach(c => { const len = FT.cableLength(c); if (c.sub && len > FT.fui.DROP_WARN_M) add('warn', tx('كبل المشترك ' + c.name + ' طوله ' + Math.round(len) + ' م', c.name + ' is ' + Math.round(len) + ' m long'), c.a); if (c.medium === 'aerial' && !c.sub) c._aerial = 1; });
     if (cables.some(c => c._aerial)) add('warn', tx('في تمديد هوائي: بدو موافقة خطية من الاتصالات، وعلى الجدران فقط.', 'Aerial routes present: written ST approval needed, walls only.'));
     cables.forEach(c => delete c._aerial);
-    Object.values(S.pipes).filter(p => !scope || scope.pipes.has(p.id)).forEach(p => { if (p.ptype !== 'aerial' && FT.pathLen(p.pts) > FT.LIMITS.maxSpan) add('warn', tx(p.name + ': أطول من ' + FT.LIMITS.maxSpan + ' م بلا غرفة تفتيش', p.name + ': over ' + FT.LIMITS.maxSpan + ' m without a chamber'), p.a); });
+    Object.values(S.pipes).filter(p => !scope || scope.pipes.has(p.id)).forEach(p => { if (p.ptype !== 'aerial' && FT.pathLen(p.pts) > FT.limits().maxSpan) add('warn', tx(p.name + ': أطول من ' + FT.limits().maxSpan + ' م بلا غرفة تفتيش', p.name + ': over ' + FT.limits().maxSpan + ' m without a chamber'), p.a); });
     return { A, cables, boxes, splitters, joins, warnings, cost: FT.cost(scope) };
   };
 

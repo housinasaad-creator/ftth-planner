@@ -62,7 +62,7 @@
     A.boxes.filter(b => b.node.type === 'bk').forEach(b => {
       if (!b.reached) add('bad', G_.link, tx(nm(b.node.id) + ': المقسّم ' + b.splitter.i + ' مو واصل للمقسم المركزي', nm(b.node.id) + ': splitter ' + b.splitter.i + ' does not reach the exchange'), 'node', b.node.id);
       else { if (b.issues.length) add('warn', G_.link, tx(nm(b.node.id) + ': مسارها فيه ملاحظة لحام', nm(b.node.id) + ': a splicing note on its path'), 'node', b.node.id);
-        if (b.budget.worstLoss > FT.LIMITS.maxLoss || b.budget.sensMargin < 0) add('bad', G_.signal, tx(nm(b.node.id) + ': الفقد ' + b.budget.worstLoss.toFixed(1) + ' dB', nm(b.node.id) + ': loss ' + b.budget.worstLoss.toFixed(1) + ' dB'), 'node', b.node.id);
+        if (b.budget.worstLoss > FT.limits().maxLoss || b.budget.sensMargin < 0) add('bad', G_.signal, tx(nm(b.node.id) + ': الفقد ' + b.budget.worstLoss.toFixed(1) + ' dB', nm(b.node.id) + ': loss ' + b.budget.worstLoss.toFixed(1) + ' dB'), 'node', b.node.id);
         else if (b.budget.tooStrong) add('warn', G_.signal, tx(nm(b.node.id) + ': إشارة قوية زيادة، يلزم مخمّد', nm(b.node.id) + ': too strong, attenuator needed'), 'node', b.node.id);
         else if (b.budget.spare < 0) add('warn', G_.signal, tx(nm(b.node.id) + ': ما باقي هامش للمستقبل', nm(b.node.id) + ': no margin left for the future'), 'node', b.node.id); }
     });

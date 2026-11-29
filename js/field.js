@@ -24,9 +24,9 @@
   V.judge = function (n, walked) {
     const m = n && n.otdr; if (!m || !(m.db >= 0)) return null;
     const C = FT.fiber.cfg(), exp = V.expected(n.id, m.nm, walked);
-    if (exp == null) return { db: m.db, exp: null, diff: null, status: m.db > FT.LIMITS.maxLoss ? 'over' : 'nopath' };
+    if (exp == null) return { db: m.db, exp: null, diff: null, status: m.db > FT.limits().maxLoss ? 'over' : 'nopath' };
     const diff = m.db - exp;
-    return { db: m.db, exp, diff, status: m.db > FT.LIMITS.maxLoss ? 'over' : diff > C.otdrTol ? 'high' : diff < -V.LOW_BY ? 'low' : 'ok' };
+    return { db: m.db, exp, diff, status: m.db > FT.limits().maxLoss ? 'over' : diff > C.otdrTol ? 'high' : diff < -V.LOW_BY ? 'low' : 'ok' };
   };
   V.STATUS = { ok: ['مطابق للتصميم', 'matches the design', '#2bd18b'], high: ['أعلى من التصميم: افحص اللحامات والموصلات', 'higher than designed: check splices and connectors', '#ffc233'], low: ['أقل بكتير: تأكّد من القياس أو من بيانات التصميم', 'far lower: check the reading or the design data', '#ffc233'], over: ['فوق الحد المسموح', 'over the limit', '#ff4f7a'], nopath: ['لا يوجد مسار ملحوم للمقارنة', 'no spliced path to compare with', '#9aa1b6'] };
   V.measurements = function () {

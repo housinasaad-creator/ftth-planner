@@ -149,6 +149,7 @@
       const bx = [[e.point.x - 8, e.point.y - 8], [e.point.x + 8, e.point.y + 8]], lay = l => map.getLayer(l);
       if (lay('impv-pt')) { const iv = map.queryRenderedFeatures(bx, { layers: ['impv-pt'] }); if (iv.length) { if (e.originalEvent.shiftKey) FT.imp.deleteVertex(iv[0].properties); return; } }
       if (lay('bh-pt') && map.queryRenderedFeatures(bx, { layers: ['bh-pt', 'bh-vtx'] }).length) return; // a click on a handle never changes the selection
+      if (FT.vtx && FT.vtx.pick(e.point)) return;
       const h = hit(e); T.cycle++;
       if (!h) { if (T.sel || T.multi) T.select(null); else if (FT.map.doneRing) { FT.map.setDone(null); U().hint(''); } return; }
       if (T.tooHigh()) { tooHighToast(); return; }
@@ -227,6 +228,7 @@
   function onDown(e) {
     if (FT.field && FT.field.active) return; // field mode: the map only picks elements
     if (T.tool !== 'select' || e.originalEvent.button !== 0) return;
+    if (FT.vtx && !T.tooHigh() && FT.vtx.down(e)) { dragging = { vtx: true, moved: false, start: ll(e) }; map.dragPan.disable(); return; } // a corner of the selected duct / cable
     const bx = [[e.point.x - 8, e.point.y - 8], [e.point.x + 8, e.point.y + 8]];
     if (!(FT.store && FT.store.mode === 'view') && !T.tooHigh()) {
       if (map.getLayer('bh-pt') && T.sel && T.sel.kind === 'bld') { // building handles: stretch / move / single corner
@@ -257,6 +259,7 @@
   let impTick = 0;
   function dragMove(e) {
     const d = dragging;
+    if (d.vtx) { const q = ll(e); if (!d.moved && FT.dist(d.start, q) < 0.4) return; const first = !d.moved; d.moved = true; FT.vtx.move(q, first); U().meterNode(e.point, FT.dist(d.start, q)); return; }
     if (d.house) { const q = ll(e); if (!d.moved) { if (FT.dist(d.start, q) < 0.8) return; FT.commit(); d.moved = true; T.select('bld', d.house); } FT.houses.moveTo(d.house, [d.from[0] + q[0] - d.start[0], d.from[1] + q[1] - d.start[1]]); FT.map.rebuildHouses(); FT.map.renderNet('move'); return; }
     if (d.bh) { if (!d.moved && FT.dist(d.start, ll(e)) < 0.4) return; d.moved = true; FT.bedit.update(ll(e)); return; }
     if (d.imp) { if (!d.moved) { if (FT.dist(d.start, ll(e)) < 0.4) return; FT.commit(); d.moved = true; } FT.imp.moveVertex(d.imp, ll(e)); const now = Date.now(); if (now - impTick > 45) { impTick = now; FT.imp.render(); } return; }
@@ -265,6 +268,7 @@
   }
   function onUp() {
     if (!dragging) return; const d = dragging; map.dragPan.enable(); U().meter(null);
+    if (d.vtx) { FT.vtx.up(d.moved); setTimeout(() => { dragging = null; }, 0); return; }
     if (d.house) { if (d.moved) FT.changed('bld'); setTimeout(() => { dragging = null; }, 0); if (!d.moved) dragging = null; return; }
     if (d.bh) { FT.bedit.end(); setTimeout(() => { dragging = null; }, 0); return; }
     if (d.imp) { if (d.moved) { FT.imp.render(); FT.changed('import'); } setTimeout(() => { dragging = null; }, 0); return; }

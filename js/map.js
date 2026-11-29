@@ -79,7 +79,8 @@
     return id;
   };
   M.houseKey = function (n) { const id = M.houseUnder(n); if (!id) return 0; const o = FT.state.bld[id] || {}; return FT.houses.floorsOf(o) + (FT.num && o.num ? 100 : 0); };
-  M.shortName = n => n.name.replace(/^(F\d+)-(PS\d+)-(P\d+)-D\d+-FDB\d+$/, '$1·$2·$3');
+  // one identifier everywhere: the official code once there is one (on two lines on the map), otherwise the temporary name
+  M.shortName = n => FT.idOf(n).replace(/^(F\d+-PS\d+-P\d+)-(D\d+-FDB\d+)$/, '$1\n$2');
   M.addRatioLayers = function () {
     if (!map.hasImage('ratio-pill')) map.addImage('ratio-pill', ratioPill(), { pixelRatio: 2, stretchX: [[12, 36]], stretchY: [[12, 24]], content: [8, 5, 40, 31] });
     const offset = ['interpolate', ['linear'], ['zoom'], 15.2, ['literal', PILL_BASE], 16.49, ['literal', PILL_BASE]];
